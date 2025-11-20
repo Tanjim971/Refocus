@@ -1,0 +1,203 @@
+import time
+import re
+import pandas as pd
+import tkinter as tk
+from plyer import notification
+import pygetwindow as gw
+import threading
+
+SOCIAL_MEDIA = ["facebook", "instagram", "youtube", "twitter", "tiktok", "reddit"]
+
+class FocusFlowTracker:
+    def __init__(self):
+        self.data = []
+        self.active_window = None
+        self.start_time = time.time()
+        self.social_start_time = None
+        self.last_social_site = None
+        self.previous_window = None  # Track the previous window handle
+        self.is_frozen = False
+        self.running = True
+        
+    def freeze_screen(self, message, site_name):
+        """Show fullscreen interruption message"""
+        if self.is_frozen:
+            return  # Prevent multiple freeze screens
+            
+        self.is_frozen = True
+        
+        root = tk.Tk()
+        root.title("FocusFlow Mindful Mode")
+
+        # Fullscreen setup
+        root.attributes("-fullscreen", True)
+        root.configure(bg="black")
+        root.overrideredirect(True)
+        root.attributes("-topmost", True)  # Keep on top
+
+        def close_screen():
+            """Continue on the same social site"""
+            self.is_frozen = False
+            root.destroy()
+
+        def go_back_to_previous():
+            """Switch back to previous non-social window"""
+            self.is_frozen = False
+            root.destroy()
+            if self.previous_window:
+                try:
+                    # Try to activate the previous window
+                    for w in gw.getWindowsWithTitle(self.previous_window.title):
+                        w.activate()
+                        break
+                except Exception as e:
+                    print(f"Failed to return to previous window: {e}")
+
+        def exit_screen():
+            """Exit the entire tracker"""
+            self.is_frozen = False
+            self.stop_tracking()
+            root.destroy()
+
+        # Prevent accidental closing
+        root.protocol("WM_DELETE_WINDOW", lambda: None)
+
+        # Message frame
+        frame = tk.Frame(root, bg="#1e1e1e", padx=60, pady=40)
+        frame.place(relx=0.5, rely=0.5, anchor="center")
+
+        label = tk.Label(frame, text=message, font=("Helvetica", 20, "bold"),
+                        fg="white", bg="#1e1e1e", wraplength=700, justify="center")
+        label.pack(pady=25)
+
+        # Buttons
+        btn_continue = tk.Button(frame, text=f"Continue using {site_name.capitalize()}",
+                               font=("Helvetica", 14, "bold"), bg="#28a745", fg="white",
+                               padx=30, pady=10, relief="flat", activebackground="#2ecc71",
+                               command=close_screen)
+        btn_continue.pack(pady=15)
+
+        btn_previous = tk.Button(frame, text="Return to Previous Window",
+                               font=("Helvetica", 14, "bold"), bg="#007bff", fg="white",
+                               padx=30, pady=10, relief="flat", activebackground="#339af0",
+                               command=go_back_to_previous)
+        btn_previous.pack(pady=10)
+
+        btn_exit = tk.Button(frame, text="Exit FocusFlow",
+                           font=("Helvetica", 12), bg="#dc3545", fg="white",
+                           padx=20, pady=5, command=exit_screen)
+        btn_exit.pack(pady=10)
+
+        root.mainloop()
+
+    def get_current_window(self):
+        """Safely get current window object"""
+        try:
+            window = gw.getActiveWindow()
+            return window
+        except Exception:
+            return None
+
+    def is_social_media(self, window_title):
+        """Check if window title contains a social media site"""
+        for site in SOCIAL_MEDIA:
+            if re.search(site, window_title):
+                return site
+        return None
+
+    def format_duration(self, seconds):
+        """Format seconds into human readable time"""
+        mins = int(seconds // 60)
+        secs = int(seconds % 60)
+        time_str = f"{mins} minute{'s' if mins > 1 else ''}"
+        if secs > 0:
+            time_str += f" and {secs} second{'s' if secs > 1 else ''}"
+        return time_str
+
+    def save_data(self):
+        """Save tracking data to CSV"""
+        if self.data:
+            df = pd.DataFrame(self.data)
+            df.to_csv("focusflow_log.csv", index=False)
+            print("Data saved as focusflow_log.csv")
+
+    def stop_tracking(self):
+        """Stop the tracking loop"""
+        self.running = False
+        self.save_data()
+
+    def run(self):
+        """Main tracking loop"""
+        print("FocusFlow is now running... Press Ctrl+C to stop.")
+
+        while self.running:
+            try:
+                current_window = self.get_current_window()
+                current_title = current_window.title.lower() if current_window else "unknown"
+
+                # Detect window change
+                if not self.active_window or (current_title != self.active_window.title.lower()):
+                    end_time = time.time()
+
+                    # Record previous window duration
+                    if self.active_window:
+                        duration = end_time - self.start_time
+                        self.data.append({
+                            "window": self.active_window.title,
+                            "duration_sec": round(duration, 2),
+                            "timestamp": time.ctime()
+                        })
+
+                    # Detect social media usage
+                    social_site = self.is_social_media(current_title)
+                    if social_site:
+                        notification.notify(
+                            title="FocusFlow Reminder 🚨",
+                            message=f"You're moving to {social_site.capitalize()}. Stay focused?",
+                            timeout=5
+                        )
+                        self.social_start_time = time.time()
+                        self.last_social_site = social_site
+                    else:
+                        self.social_start_time = None
+                        self.last_social_site = None
+
+                    # Save previous window if non-social
+                    if not social_site:
+                        self.previous_window = current_window
+
+                    self.active_window = current_window
+                    self.start_time = end_time
+
+                # Handle time on social media
+                if self.social_start_time and self.last_social_site and not self.is_frozen:
+                    elapsed_time = time.time() - self.social_start_time
+                    if elapsed_time > 60:  # 1 minute threshold
+                        time_str = self.format_duration(elapsed_time)
+                        msg = (f"You've been on {self.last_social_site.capitalize()} "
+                               f"for {time_str}.\nDo you want to continue or go back?")
+                        
+                        freeze_thread = threading.Thread(
+                            target=self.freeze_screen,
+                            args=(msg, self.last_social_site),
+                            daemon=True
+                        )
+                        freeze_thread.start()
+                        
+                        # Reset timer
+                        self.social_start_time = time.time()
+
+                time.sleep(3)
+
+            except Exception as e:
+                print(f"Error in main loop: {e}")
+                time.sleep(3)
+
+        print("Tracking stopped.")
+
+if __name__ == "__main__":
+    tracker = FocusFlowTracker()
+    try:
+        tracker.run()
+    except KeyboardInterrupt:
+        tracker.stop_tracking()
